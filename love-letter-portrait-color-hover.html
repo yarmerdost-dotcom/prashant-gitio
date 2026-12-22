@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Love Letter Portrait</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; background:#000; color:#f5f0e8; font:15px/1.45 Arial,sans-serif; }
+  .app { max-width:1100px; margin:auto; padding:22px; }
+  h1 { margin:0 0 6px; font-size:25px; }
+  p { margin:0 0 18px; color:#aaa; }
+  .toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin-bottom:16px; }
+  button,.file-label { border:1px solid #62434d; background:#21151a; color:#fff; border-radius:9px; padding:11px 15px; cursor:pointer; font-size:14px; }
+  button:hover,.file-label:hover { background:#39232c; }
+  input[type=file] { display:none; }
+  .settings { display:flex; flex-wrap:wrap; gap:18px; padding:14px; margin-bottom:16px; border:1px solid #292929; border-radius:10px; background:#090909; }
+  .setting { min-width:180px; flex:1; }
+  .setting label { display:flex; justify-content:space-between; color:#ccc; font-size:13px; margin-bottom:7px; }
+  input[type=range] { width:100%; accent-color:#d7a9b8; }
+  .stage { display:flex; justify-content:center; background:#000; border:1px solid #222; border-radius:12px; padding:12px; min-height:300px; }
+  canvas { display:block; width:min(100%,720px); height:auto; background:#000; }
+  .hint { text-align:center; color:#777; font-size:12px; margin-top:12px; }
+  #status { color:#d7a9b8; font-size:13px; }
+</style>
+</head>
+<body>
+<div class="app">
+  <h1>Love Letter Portrait</h1>
+  <p>Turn a portrait photo into a multilingual word-art image on a pure black background.</p>
+  <div class="toolbar">
+    <label class="file-label" for="photo">📷 Choose a photo</label>
+    <input id="photo" type="file" accept="image/*">
+    <button id="generate" disabled>Generate portrait</button>
+    <button id="save" disabled>Save PNG</button>
+    <span id="status">Choose a clear, front-facing photo to begin.</span>
+  </div>
+  <div class="settings">
+    <div class="setting"><label>Text size <span id="sizeVal">11 px</span></label><input id="textSize" type="range" min="7" max="17" value="11"></div>
+    <div class="setting"><label>Detail / density <span id="densityVal">12 px</span></label><input id="density" type="range" min="8" max="22" value="12"></div>
+    <div class="setting"><label>Brightness threshold <span id="thresholdVal">35</span></label><input id="threshold" type="range" min="5" max="100" value="35"></div>
+    <div class="setting"><label>Text brightness <span id="brightVal">95%</span></label><input id="brightness" type="range" min="45" max="100" value="95"></div>
+  </div>
+  <div class="stage"><canvas id="art" width="1080" height="1350"></canvas></div>
+  <div class="hint">Tip: Use a close-up face photo with good lighting. Lower text size and spacing for more facial detail.</div>
+</div>
+<script>
+(() => {
+  const W = 1080, H = 1350;
+  const canvas = document.getElementById('art');
+  const ctx = canvas.getContext('2d');
+  const photoInput = document.getElementById('photo');
+  const generateBtn = document.getElementById('generate');
+  const saveBtn = document.getElementById('save');
+  const status = document.getElementById('status');
+  const controls = ['textSize','density','threshold','brightness'];
+  const phrases = [
+    'I love you','Je t’aime','Te amo','Ti amo','Ich liebe dich','Eu te amo',
+    'Seni seviyorum','사랑해요','愛してる','我爱你','أحبك','मैं तुमसे प्यार करता हूँ',
+    'Я тебя люблю','Ik hou van jou','Aishiteru','T’estimo','Mahal kita'
+  ];
+  let photo = null;
+  let ready = false;
+  let basePixels = null;
+
+  function value(id) { return Number(document.getElementById(id).value); }
+  function updateLabels() {
+    document.getElementById('sizeVal').textContent = value('textSize') + ' px';
+    document.getElementById('densityVal').textContent = value('density') + ' px';
+    document.getElementById('thresholdVal').textContent = value('threshold');
+    document.getElementById('brightVal').textContent = value('brightness') + '%';
+  }
+  controls.forEach(id => document.getElementById(id).addEventListener('input', () => {
+    updateLabels(); if (photo) render();
+  }));
+
+  function drawCover(image, targetCtx, width, height) {
+    const scale = Math.max(width / image.width, height / image.height);
+    const sw = width / scale, sh = height / scale;
+    const sx = (image.width - sw) / 2;
+    const sy = (image.height - sh) / 2;
+    targetCtx.drawImage(image, sx, sy, sw, sh, 0, 0, width, height);
+  }
+
+  function render() {
+    if (!photo) return;
+    status.textContent = 'Creating your portrait…';
+    ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+    const source = document.createElement('canvas');
+    source.width = W; source.height = H;
+    const sctx = source.getContext('2d', { willReadFrequently:true });
+    drawCover(photo, sctx, W, H);
+    const pixels = sctx.getImageData(0, 0, W, H).data;
+    const fontSize = value('textSize');
+    const step = value('density');
+    const threshold = value('threshold');
+    const bright = value('brightness') / 100;
+    const lineH = Math.max(fontSize + 2, step);
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    ctx.font = `bold ${fontSize}px Georgia, 'Noto Sans', serif`;
+    let phraseIndex = 0;
+    for (let y = Math.floor(lineH / 2); y < H; y += lineH) {
+      let x = 0;
+      while (x < W) {
+        const sampleX = Math.min(W - 1, Math.floor(x + step * 2));
+        const sampleY = Math.min(H - 1, Math.floor(y));
+        const i = (sampleY * W + sampleX) * 4;
+        const r = pixels[i], g = pixels[i+1], b = pixels[i+2];
+        const lum = (0.2126*r + 0.7152*g + 0.0722*b);
+        const normalized = Math.max(0, Math.min(1, (lum - threshold) / (255 - threshold)));
+        const phrase = phrases[phraseIndex++ % phrases.length];
+        ctx.font = `bold ${fontSize}px Georgia, 'Noto Sans', serif`;
+        const wordWidth = ctx.measureText(phrase).width + Math.max(3, fontSize * 0.35);
+        if (normalized > 0.035) {
+          const alpha = Math.min(1, (0.18 + normalized * 0.95) * bright);
+          ctx.fillStyle = `rgba(255, ${Math.round(249 - normalized*12)}, ${Math.round(242 - normalized*22)}, ${alpha})`;
+          ctx.fillText(phrase, x, y);
+        }
+        x += Math.max(wordWidth, step * 2.5);
+      }
+    }
+    basePixels = ctx.getImageData(0, 0, W, H);
+    ready = true;
+    saveBtn.disabled = false;
+    status.textContent = 'Done! Adjust the sliders or save your PNG.';
+  }
+
+
+  // Re-colour only the lettering beneath the pointer; the black background stays black.
+  let pointerFrame = 0;
+  canvas.addEventListener('pointermove', event => {
+    if (!basePixels || !ready) return;
+    if (pointerFrame) cancelAnimationFrame(pointerFrame);
+    const rect = canvas.getBoundingClientRect();
+    const px = (event.clientX - rect.left) * W / rect.width;
+    const py = (event.clientY - rect.top) * H / rect.height;
+    pointerFrame = requestAnimationFrame(() => {
+      ctx.putImageData(basePixels, 0, 0);
+      const radius = Math.max(55, 95 * W / rect.width);
+      const left = Math.max(0, Math.floor(px - radius));
+      const top = Math.max(0, Math.floor(py - radius));
+      const right = Math.min(W, Math.ceil(px + radius));
+      const bottom = Math.min(H, Math.ceil(py + radius));
+      const region = ctx.getImageData(left, top, right-left, bottom-top);
+      const data = region.data;
+      for (let y = 0; y < bottom-top; y++) {
+        for (let x = 0; x < right-left; x++) {
+          const dx = left + x - px, dy = top + y - py;
+          const dist = Math.sqrt(dx*dx + dy*dy);
+          if (dist > radius) continue;
+          const i = (y * (right-left) + x) * 4;
+          const r = data[i], g = data[i+1], b = data[i+2];
+          const light = Math.max(r, g, b);
+          if (light < 18) continue; // preserve the pure black background
+          const strength = (1 - dist/radius) * 0.92;
+          const hue = ((px / W * 110 + py / H * 90 + dist * 0.35) % 360);
+          const c = hsvToRgb(hue, 0.92, 1);
+          data[i]   = Math.min(255, r*(1-strength) + c[0]*strength);
+          data[i+1] = Math.min(255, g*(1-strength) + c[1]*strength);
+          data[i+2] = Math.min(255, b*(1-strength) + c[2]*strength);
+        }
+      }
+      ctx.putImageData(region, left, top);
+      pointerFrame = 0;
+    });
+  });
+  canvas.addEventListener('pointerleave', () => {
+    if (pointerFrame) cancelAnimationFrame(pointerFrame);
+    pointerFrame = 0;
+    if (basePixels) ctx.putImageData(basePixels, 0, 0);
+  });
+
+  function hsvToRgb(h, s, v) {
+    const f = n => {
+      const k = (n + h / 60) % 6;
+      return v - v * s * Math.max(0, Math.min(k, 4-k, 1));
+    };
+    return [f(5)*255, f(3)*255, f(1)*255];
+  }
+
+  photoInput.addEventListener('change', event => {
+    const file = event.target.files && event.target.files[0];
+    if (!file) return;
+    if (!file.type.startsWith('image/')) { status.textContent = 'Please choose an image file.'; return; }
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      photo = img; generateBtn.disabled = false; render(); URL.revokeObjectURL(url);
+    };
+    img.onerror = () => { status.textContent = 'Could not load that image. Try another photo.'; URL.revokeObjectURL(url); };
+    img.src = url;
+  });
+
+  generateBtn.addEventListener('click', render);
+  saveBtn.addEventListener('click', () => {
+    if (!ready) return;
+    const link = document.createElement('a');
+    link.download = 'love-letter-portrait.png';
+    link.href = canvas.toDataURL('image/png');
+    link.click();
+  });
+
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = '#777'; ctx.textAlign = 'center'; ctx.font = '24px Arial';
+  ctx.fillText('Choose a photo to create your portrait', W/2, H/2);
+  updateLabels();
+})();
+</script>
+</body>
+</html>
